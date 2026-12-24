@@ -1,32 +1,60 @@
 package com.example.heroapp.data
 
 import com.example.heroapp.data.remote.HeroApi
-import com.example.heroapp.data.remote.responses.PowerstatsResponse
 import com.example.heroapp.domain.HeroServices
 import com.example.heroapp.domain.mapper.HeroMapper
 import com.example.heroapp.domain.model.Hero
 import com.example.heroapp.domain.model.PowerStats
 import com.example.heroapp.util.Constants
+import java.util.concurrent.ConcurrentHashMap
 
 class RetrofitHeroService(private val api: HeroApi) : HeroServices {
 
-    override suspend fun searchHeroByName(name: String): List<Hero> {
+    private val heroesById = ConcurrentHashMap<String, Hero>()
+    private val powerStatsById = ConcurrentHashMap<String, PowerStats>()
 
-        val apiKey = Constants.apiKey
-        val heroResponse = api.getHeroList(apiKey,name)
-        return heroResponse.heroList.map { HeroMapper.buildFrom(response = it) }
+    override suspend fun searchHeroByName(name: String): List<Hero> {
+        val query = name.trim()
+        if (query.isEmpty()) return emptyList()
+
+        val heroResponse = api.getHeroList(Constants.apiKey, query)
+        if (heroResponse.response.equals("error", ignoreCase = true) && heroResponse.heroList.isNullOrEmpty()) {
+            return emptyList()
+        }
+
+        return heroResponse.heroList.orEmpty().map { item ->
+            HeroMapper.buildFrom(item).also(::cacheHero)
+        }
     }
 
     override suspend fun getHeroDetails(heroId: String): Hero {
-        val apiKey = Constants.apiKey
-        val heroResponse = api.getHeroDetails(apiKey, heroId)
-        return HeroMapper.buildFrom(heroResponse)
+        heroesById[heroId]?.let { return it }
+
+        val heroResponse = api.getHeroDetails(Constants.apiKey, heroId)
+        if (heroResponse.response.equals("error", ignoreCase = true) || heroResponse.id.isBlank()) {
+            throw IllegalStateException(heroResponse.error ?: "Hero not found")
+        }
+
+        return HeroMapper.buildFrom(heroResponse).also(::cacheHero)
     }
 
     override suspend fun getHeroPowerStats(heroId: String): PowerStats {
-        val apiKey = Constants.apiKey
-        val powerStatResponse = api.getPowerStats(apiKey, heroId)
-        return HeroMapper.mapPowerStats(powerStatResponse)
+        powerStatsById[heroId]?.let { return it }
+
+        val powerStatResponse = api.getPowerStats(Constants.apiKey, heroId)
+        if (powerStatResponse.response.equals("error", ignoreCase = true)) {
+            throw IllegalStateException(powerStatResponse.error ?: "Powerstats not found")
+        }
+
+        return HeroMapper.mapPowerStats(powerStatResponse).also { stats ->
+            powerStatsById[heroId] = stats
+        }
     }
 
+    private fun cacheHero(hero: Hero) {
+        if (hero.id.isNotBlank()) {
+            heroesById[hero.id] = hero
+            powerStatsById[hero.id] = hero.powerstats
+        }
+    }
 }
