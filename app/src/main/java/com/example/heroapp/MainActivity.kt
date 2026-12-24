@@ -1,11 +1,8 @@
 package com.example.heroapp
 
-import android.annotation.SuppressLint
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Face
@@ -19,17 +16,12 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.unit.dp
-import androidx.navigation.NavHostController
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -42,13 +34,21 @@ import com.example.heroapp.heroList.HeroListScreen
 import com.example.heroapp.ui.theme.HeroAppTheme
 import com.example.heroapp.vsHero.VsScreen
 import dagger.hilt.android.AndroidEntryPoint
-import timber.log.Timber
+
+private object Routes {
+    const val HOME = "hero_list_screen"
+    const val FAVORITES = "fav_hero_list"
+    const val VERSUS = "versus"
+    const val DETAIL = "hero_detail_screen/{dominantColor}/{heroId}"
+}
 
 data class BottomNavigationItem(
+    val route: String,
     val title: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 )
+
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,80 +56,73 @@ class MainActivity : ComponentActivity() {
         setContent {
             HeroAppTheme {
                 val navController = rememberNavController()
-
-                val items = listOf(
-                    BottomNavigationItem(
-                        title = "Home",
-                        selectedIcon = Icons.Filled.Home,
-                        unselectedIcon = Icons.Outlined.Home
-                    ),
-                    BottomNavigationItem(
-                        title = "Favorites",
-                        selectedIcon = Icons.Filled.Favorite,
-                        unselectedIcon = Icons.Outlined.Favorite
-                    ),
-                    BottomNavigationItem(
-                        title = "VS",
-                        selectedIcon = Icons.Filled.Face,
-                        unselectedIcon = Icons.Outlined.Face
+                val items = remember {
+                    listOf(
+                        BottomNavigationItem(
+                            route = Routes.HOME,
+                            title = "Home",
+                            selectedIcon = Icons.Filled.Home,
+                            unselectedIcon = Icons.Outlined.Home
+                        ),
+                        BottomNavigationItem(
+                            route = Routes.FAVORITES,
+                            title = "Favorites",
+                            selectedIcon = Icons.Filled.Favorite,
+                            unselectedIcon = Icons.Outlined.Favorite
+                        ),
+                        BottomNavigationItem(
+                            route = Routes.VERSUS,
+                            title = "VS",
+                            selectedIcon = Icons.Filled.Face,
+                            unselectedIcon = Icons.Outlined.Face
+                        )
                     )
-                )
+                }
+
+                val navBackStackEntry by navController.currentBackStackEntryAsState()
+                val currentRoute = navBackStackEntry?.destination?.route
+                val showBottomBar = currentRoute in items.map(BottomNavigationItem::route) || currentRoute == null
+
                 Scaffold(
                     bottomBar = {
-                        NavigationBar() {
-                            val navBackStackEntry by navController.currentBackStackEntryAsState()
-                            val currentRoute = navBackStackEntry?.destination?.route
-                            items.forEachIndexed { index, item ->
-                                NavigationBarItem(
-                                    icon = {
-                                        when(index) {
-                                            0 ->
+                        if (showBottomBar) {
+                            NavigationBar {
+                                items.forEach { item ->
+                                    val selected = currentRoute == item.route
+                                    NavigationBarItem(
+                                        icon = {
                                             Icon(
-                                                if (currentRoute == "hero_list_screen") item.selectedIcon else item.unselectedIcon,
-                                                contentDescription = null
+                                                imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                                contentDescription = item.title
                                             )
-                                            1 ->
-                                            Icon(
-                                                if (currentRoute == "fav_hero_list") item.selectedIcon else item.unselectedIcon,
-                                                contentDescription = null
-                                            )
-                                            2 ->
-                                            Icon(
-                                                if (currentRoute == "versus") item.selectedIcon else item.unselectedIcon,
-                                                contentDescription = null
-                                            )
+                                        },
+                                        label = { Text(text = item.title) },
+                                        selected = selected,
+                                        onClick = {
+                                            navController.navigate(item.route) {
+                                                popUpTo(navController.graph.findStartDestination().id) {
+                                                    saveState = true
+                                                }
+                                                launchSingleTop = true
+                                                restoreState = true
+                                            }
                                         }
-
-                                    },
-                                    label = { Text(text = item.title) },
-                                    selected = currentRoute == when (index) {
-                                        0 -> "hero_list_screen"
-                                        1 -> "fav_hero_list"
-                                        2 -> "versus"
-                                        else -> "hero_list_screen"
-                                    },
-                                    onClick = {
-                                        when (index) {
-                                            0 -> navController.navigate("hero_list_screen")
-                                            1 -> navController.navigate("fav_hero_list")
-                                            2 -> navController.navigate("versus")
-                                        }
-                                    }
-                                )
+                                    )
+                                }
                             }
                         }
                     }
                 ) { innerPadding ->
                     NavHost(
                         navController = navController,
-                        startDestination = "hero_list_screen",
+                        startDestination = Routes.HOME,
                         modifier = Modifier.padding(innerPadding)
                     ) {
-                        composable("hero_list_screen") {
+                        composable(Routes.HOME) {
                             HeroListScreen(navController = navController)
                         }
                         composable(
-                            "hero_detail_screen/{dominantColor}/{heroId}",
+                            Routes.DETAIL,
                             arguments = listOf(
                                 navArgument("dominantColor") {
                                     type = NavType.IntType
@@ -138,20 +131,19 @@ class MainActivity : ComponentActivity() {
                                     type = NavType.StringType
                                 }
                             )
-                        ) {
-                            val dominantColor = remember {
-                                val color = it.arguments?.getInt("dominantColor")
-                                color?.let { Color(it) } ?: Color.White
+                        ) { entry ->
+                            val dominantColor = remember(entry.arguments) {
+                                entry.arguments?.getInt("dominantColor")?.let(::Color) ?: Color(0xFF243B55)
                             }
-                                HeroDetailScreen(
-                                    dominantColor = dominantColor,
-                                    navController = navController
-                                )
+                            HeroDetailScreen(
+                                dominantColor = dominantColor,
+                                navController = navController
+                            )
                         }
-                        composable("fav_hero_list") {
+                        composable(Routes.FAVORITES) {
                             FavoriteHeroListScreen(navController = navController)
                         }
-                        composable("versus") {
+                        composable(Routes.VERSUS) {
                             VsScreen()
                         }
                     }
@@ -160,4 +152,3 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-

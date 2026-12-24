@@ -20,7 +20,7 @@ class StateMachine : FlowReduxStateMachine<VSStates, VSActions>(initialState = V
             inState<VSStates.SettingUpMatch> {
                 on<VSActions.SearchParticipant> { action, state ->
                     state.override {
-                        VSStates.SettingUpSearch(state.snapshot,"", emptyFlow<List<FavoriteHero?>>(),action.slotId)
+                        VSStates.SettingUpSearch(state.snapshot, "", emptyFlow(), action.slotId)
                     }
                 }
             }
@@ -29,28 +29,47 @@ class StateMachine : FlowReduxStateMachine<VSStates, VSActions>(initialState = V
                 on<VSActions.UpdatedSearch> { action, state ->
                     state.mutate { copy(queryText = action.text, candidatesToPick = action.list) }
                 }
+                on<VSActions.CancelSearch> { _, state ->
+                    state.override { state.snapshot.previousState }
+                }
                 on<VSActions.SelectParticipant> { action, state ->
-                    val updatedState = updateContestantSelection(state.snapshot, action.hero, state.snapshot.slotId)
+                    val updatedState = updateContestantSelection(
+                        currentState = state.snapshot,
+                        selectedHero = action.hero,
+                        slotId = state.snapshot.slotId
+                    )
                     state.override {
                         if (updatedState.firstContestant != null && updatedState.secondContestant != null) {
                             VSStates.SetupComplete(
                                 updatedState.firstContestant,
-                                updatedState.secondContestant,
+                                updatedState.secondContestant
                             )
                         } else {
                             updatedState
                         }
                     }
                 }
-
             }
+
             inState<VSStates.SetupComplete> {
                 on<VSActions.StartBattle> { _, state ->
-                    val battling = VSStates.Battling(firstContestant = state.snapshot.firstContestant,
-                        secondContestant = state.snapshot.secondContestant, 0,0, emptyList())
-                    state.override { VSStates.RollingDice(battling,state.snapshot.firstContestant, state.snapshot.secondContestant) }
+                    val battling = VSStates.Battling(
+                        firstContestant = state.snapshot.firstContestant,
+                        secondContestant = state.snapshot.secondContestant,
+                        winsFirstContestant = 0,
+                        winsSecondContestant = 0,
+                        rounds = emptyList()
+                    )
+                    state.override {
+                        VSStates.RollingDice(
+                            previousState = battling,
+                            firstContestant = state.snapshot.firstContestant,
+                            secondContestant = state.snapshot.secondContestant
+                        )
+                    }
                 }
             }
+
             inState<VSStates.RollingDice> {
                 on<VSActions.SetRoundResult> { action, state ->
                     val previous = state.snapshot.previousState
@@ -59,8 +78,7 @@ class StateMachine : FlowReduxStateMachine<VSStates, VSActions>(initialState = V
                         statValue1 = action.statValue1,
                         statValue2 = action.statValue2
                     )
-
-                    val updatedRounds = previous.rounds.toMutableList().apply { add(roundResult) }
+                    val updatedRounds = previous.rounds + roundResult
 
                     val (addFirst, addSecond) = when {
                         action.statValue1 > action.statValue2 -> 1 to 0
@@ -73,7 +91,7 @@ class StateMachine : FlowReduxStateMachine<VSStates, VSActions>(initialState = V
 
                     when {
                         newWinsFirst >= 3 && newWinsSecond >= 3 -> {
-                            state.override { VSStates.Winner(null) } // empate
+                            state.override { VSStates.Winner(null) }
                         }
                         newWinsFirst >= 3 -> {
                             state.override { VSStates.Winner(previous.firstContestant) }
@@ -94,7 +112,6 @@ class StateMachine : FlowReduxStateMachine<VSStates, VSActions>(initialState = V
                         }
                     }
                 }
-
             }
 
             inState<VSStates.Battling> {
@@ -108,15 +125,15 @@ class StateMachine : FlowReduxStateMachine<VSStates, VSActions>(initialState = V
                     }
                 }
             }
-            inState<VSStates.Winner>{
-                on<VSActions.Return>{_,state ->
-                state.override {
-                    VSStates.NoActiveMatch
-                }}
-            }
 
+            inState<VSStates.Winner> {
+                on<VSActions.Return> { _, state ->
+                    state.override { VSStates.NoActiveMatch }
+                }
+            }
         }
     }
+
     private fun updateContestantSelection(
         currentState: VSStates.SettingUpSearch,
         selectedHero: FavoriteHero,

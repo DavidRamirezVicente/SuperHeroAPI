@@ -1,67 +1,83 @@
 package com.example.heroapp.heroList
 
 import android.graphics.Bitmap
-import javax.inject.Inject
-import android.graphics.drawable.BitmapDrawable
-import androidx.compose.material3.TimeInput
-
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.capitalize
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.palette.graphics.Palette
 import com.example.heroapp.data.remote.responses.models.HeroListEntry
-import com.example.heroapp.domain.mapper.HeroMapper
 import com.example.heroapp.repository.HeroRepository
+import com.example.heroapp.util.DominantColorExtractor
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import timber.log.Timber
-
+import javax.inject.Inject
 
 @HiltViewModel
 class HeroListViewModel @Inject constructor(
     private val repository: HeroRepository
-
 ) : ViewModel() {
 
-    var heroList by mutableStateOf<List<HeroListEntry>>(listOf())
-    var isLoading by mutableStateOf(false);
+    var heroList by mutableStateOf<List<HeroListEntry>>(emptyList())
+        private set
+    var isLoading by mutableStateOf(false)
+        private set
+    var errorMessage by mutableStateOf<String?>(null)
+        private set
+    var lastQuery by mutableStateOf("a")
+        private set
+
+    private val _dominantColors = mutableStateMapOf<String, Color>()
+    val dominantColors: Map<String, Color> get() = _dominantColors
+
+    private var searchJob: Job? = null
 
     init {
         loadHeroList("a")
     }
+
     fun loadHeroList(heroName: String) {
-        Timber.d("Cargando lista de héroes con el nombre: $heroName")
-        viewModelScope.launch {
+        val query = heroName.trim()
+        if (query.isEmpty()) return
+
+        lastQuery = query
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
             isLoading = true
-            val result = repository.getHeroesList(heroName)
+            errorMessage = null
+
+            val result = repository.getHeroesList(query)
             result.onSuccess { heroes ->
-                heroList = heroes.map {
+                heroList = heroes.map { hero ->
                     HeroListEntry(
-                        heroName = it.name,
-                        id = it.id,
-                        imageUrl = it.image
+                        heroName = hero.name,
+                        id = hero.id,
+                        imageUrl = hero.image
                     )
                 }
-            }
-            result.onFailure { exception ->
+            }.onFailure { exception ->
                 Timber.tag("HeroListViewModel").e(exception, "Error loading hero list")
+                errorMessage = exception.localizedMessage ?: "Error loading heroes"
             }
+
             isLoading = false
         }
     }
 
-    fun calcDominantColor(bitmap: Bitmap, onFinish: (Color) -> Unit) {
-        val compatibleBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, true)
-        Palette.from(compatibleBitmap).generate { palette ->
-            palette?.dominantSwatch?.rgb?.let { colorValue ->
-                onFinish(Color(colorValue))
+    fun retry() {
+        loadHeroList(lastQuery)
+    }
+
+    fun extractDominantColor(heroId: String, bitmap: Bitmap) {
+        if (_dominantColors.containsKey(heroId)) return
+        viewModelScope.launch {
+            DominantColorExtractor.extract(bitmap)?.let { color ->
+                _dominantColors[heroId] = color
             }
         }
     }
 }
-
-

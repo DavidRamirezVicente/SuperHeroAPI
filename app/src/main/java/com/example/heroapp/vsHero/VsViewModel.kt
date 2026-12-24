@@ -8,97 +8,103 @@ import com.example.heroapp.domain.VSActions
 import com.example.heroapp.domain.VSStates
 import com.example.heroapp.repository.HeroRepository
 import com.example.heroapp.repository.VSRepository
+import com.example.heroapp.util.HeroParse
 import com.example.heroapp.util.StateMachine
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import timber.log.Timber
 import javax.inject.Inject
 
 @HiltViewModel
 class VsViewModel @Inject constructor(
     private val vsRepository: VSRepository,
-    private val heroRepository: HeroRepository,
+    heroRepository: HeroRepository,
     private val stateMachine: StateMachine
 ) : ViewModel() {
 
+    val state: StateFlow<VSStates> = stateMachine.state
+        .stateIn(viewModelScope, SharingStarted.Lazily, VSStates.NoActiveMatch)
 
-    val state = MutableStateFlow<VSStates>(VSStates.NoActiveMatch)
-    val _isRollEnabled = MutableStateFlow(true)
-    val isRollEnabled: StateFlow<Boolean> get() = _isRollEnabled
+    val allFavoriteHeroes: StateFlow<List<FavoriteHero>> = heroRepository.allFavorites
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    init {
-        viewModelScope.launch {
-            stateMachine.state.collect { newState ->
-                state.value = newState
-            }
-        }
-    }
-
-    val allFavoriteHeroes: Flow<List<FavoriteHero>> = heroRepository.allFavorites
+    private val _isRollEnabled = MutableStateFlow(true)
+    val isRollEnabled: StateFlow<Boolean> = _isRollEnabled.asStateFlow()
 
     private val _diceResult = MutableStateFlow(0)
-    val diceResult: StateFlow<Int> get() = _diceResult
+    val diceResult: StateFlow<Int> = _diceResult.asStateFlow()
 
-    fun startMatch() {
-        viewModelScope.launch {
-            dispatch(VSActions.Begin)
-        }
-    }
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
-    fun onCellSelect(slotId: Int?) {
-        viewModelScope.launch {
-            dispatch(VSActions.SearchParticipant(slotId))
-        }
-    }
+    fun startMatch() = dispatch(VSActions.Begin)
 
+    fun onCellSelect(slotId: Int?) = dispatch(VSActions.SearchParticipant(slotId))
 
-    fun selectParticipant(hero: FavoriteHero, slotId: Int?) {
-        viewModelScope.launch {
-            dispatch(VSActions.SelectParticipant(hero, slotId))
-        }
-    }
+    fun selectParticipant(hero: FavoriteHero, slotId: Int?) = dispatch(VSActions.SelectParticipant(hero, slotId))
+
+    fun cancelSearch() = dispatch(VSActions.CancelSearch)
 
     fun startFight() {
-        viewModelScope.launch {
-            dispatch(VSActions.StartBattle)
-        }
-    }
-    fun getStatIcon(stat: String): Int {
-        return when (stat) {
-            "Combat" -> R.drawable.fist_removebg_preview
-            "Durability" -> R.drawable.logo_shield_png
-            "Intelligence" -> R.drawable.intelligence_removebg_preview
-            "Power" -> R.drawable.power_removebg_preview
-            "Speed" -> R.drawable.speed_removebg_preview
-            "Strength" -> R.drawable.strength_removebg_preview
-            else -> R.drawable.dice_1
-        }
-    }
-
-    fun rollDice() {
-        if (_isRollEnabled.value.not()) return
-        _diceResult.value = (1..6).random()
-        _isRollEnabled.value = false
-        viewModelScope.launch {
-            val currentState = state.value
-            if (currentState is VSStates.RollingDice) {
-                val category = getPowerStat(diceResult.value)
-                val firstHeroStat = loadPowerStatValue(currentState.firstContestant.id, category) ?: 0
-                val secondHeroStat = loadPowerStatValue(currentState.secondContestant.id, category) ?: 0
-                val statIcon = getStatIcon(category)
-                dispatch(VSActions.SetRoundResult(statIcon, firstHeroStat, secondHeroStat))
-                _isRollEnabled.value = true
-            }
-        }
+        _errorMessage.value = null
+        dispatch(VSActions.StartBattle)
     }
 
     fun returnToStart() {
+        _diceResult.value = 0
+        _errorMessage.value = null
+        _isRollEnabled.value = true
         dispatch(VSActions.Return)
+    }
+
+    fun rollDice() {
+        if (!_isRollEnabled.value) return
+        val currentState = state.value as? VSStates.RollingDice ?: return
+
+        val rolled = (1..6).random()
+        _diceResult.value = rolled
+        _isRollEnabled.value = false
+        _errorMessage.value = null
+
+        viewModelScope.launch {
+            try {
+                val category = getPowerStat(rolled)
+                val firstDeferred = async { vsRepository.getHeroPowerStats(currentState.firstContestant.id) }
+                val secondDeferred = async { vsRepository.getHeroPowerStats(currentState.secondContestant.id) }
+
+                val firstResult = firstDeferred.await()
+                val secondResult = secondDeferred.await()
+
+                if (firstResult.isFailure || secondResult.isFailure) {
+                    val cause = firstResult.exceptionOrNull() ?: secondResult.exceptionOrNull()
+                    Timber.tag("VsViewModel").e(cause, "Error loading powerstats")
+                    _errorMessage.value = "Couldn't load hero stats. Tap the dice to try again."
+                    return@launch
+                }
+
+                val firstHeroStat = firstResult.getOrThrow().valueFor(category)
+                val secondHeroStat = secondResult.getOrThrow().valueFor(category)
+
+                // Let the user briefly see the rolled stat and dice face before advancing.
+                delay(700L)
+                stateMachine.dispatch(
+                    VSActions.SetRoundResult(
+                        category = HeroParse.parseStatToIcon(category),
+                        statValue1 = firstHeroStat,
+                        statValue2 = secondHeroStat
+                    )
+                )
+            } finally {
+                _isRollEnabled.value = true
+            }
+        }
     }
 
     fun getPowerStat(result: Int): String {
@@ -109,7 +115,7 @@ class VsViewModel @Inject constructor(
             4 -> "Power"
             5 -> "Speed"
             6 -> "Strength"
-            else -> ""
+            else -> "Tap the dice!"
         }
     }
 
@@ -124,109 +130,9 @@ class VsViewModel @Inject constructor(
         }
     }
 
-    private suspend fun loadPowerStatValue(heroId: String, category: String): Int? {
-        return withContext(Dispatchers.IO) {
-            var powerStatValue: Int? = null
-            val result = vsRepository.getHeroPowerStats(heroId)
-            result.onSuccess { powerstats ->
-                powerStatValue = when (category) {
-                    "Combat" -> powerstats.combat.toIntOrNull()
-                    "Durability" -> powerstats.durability.toIntOrNull()
-                    "Intelligence" -> powerstats.intelligence.toIntOrNull()
-                    "Power" -> powerstats.power.toIntOrNull()
-                    "Speed" -> powerstats.speed.toIntOrNull()
-                    "Strength" -> powerstats.strength.toIntOrNull()
-                    else -> 0
-                }
-            }.onFailure { exception ->
-                Timber.tag("Powerstats").e(exception, "Error loading powerstats")
-            }
-            powerStatValue
-        }
-    }
-
-    /*private suspend fun calculateScores() {
-        Timber.d("Calculate Scores")
-        val currentState = state.value
-        if (currentState is VSStates.RollingDice) {
-            val category = getPowerStat(diceResult.value)
-
-            val imageResource = when (diceResult.value) {
-                1 -> R.drawable.fist_removebg_preview
-                2 -> R.drawable.yunke
-                3 -> R.drawable.intelligence_removebg_preview
-                4 -> R.drawable.power_removebg_preview
-                5 -> R.drawable.speed_removebg_preview
-                else -> R.drawable.strength_removebg_preview
-            }
-
-            val firstHeroStatValue =  loadPowerStatValue(currentState.firstContestant.id, category) ?: 0
-            val secondHeroStatValue =  loadPowerStatValue(currentState.secondContestant.id, category) ?: 0
-
-            if (firstHeroStatValue > secondHeroStatValue) {
-                winsFirst++
-                Timber.d("Heroe1 gana")
-            } else if (firstHeroStatValue < secondHeroStatValue) {
-                winsSecond++
-                Timber.d("Heroe2 gana")
-            } else {
-                winsFirst++
-                winsSecond++
-                Timber.d("Empate")
-            }
-
-            val roundResult = VSStates.RoundResult(
-                category = imageResource,
-                statValue1 = firstHeroStatValue,
-                statValue2 = secondHeroStatValue
-            )
-            Timber.d("Resultados: $roundResult")
-            roundResults.add(roundResult)
-
-            val battlingState = VSStates.Battling(
-                firstContestant = currentState.firstContestant,
-                secondContestant =  currentState.secondContestant,
-                winsFirstContestant = winsFirst,
-                winsSecondContestant = winsSecond,
-                rounds = roundResults.toList()
-            )
-            dispatch(
-                VSActions.SetRoundResult(
-                    imageResource,
-                    firstHeroStatValue,
-                    secondHeroStatValue
-                )
-            )
-            state.value = battlingState
-        }
-
-    }
-    private suspend fun winner(hero: FavoriteHero){
-        val currenState = state.value
-        val winner = VSStates.Winner(hero)
-        if (currenState is VSStates.Battling){
-            if (winsFirst == 3){
-                winner
-            }
-            if (winsSecond == 3){
-                winner
-            }
-            if (winsSecond == 3 && winsFirst==3){
-                Timber.d("Empate")
-
-            }
-        }
-
-
-    }*/
-
-    fun dispatch(action: VSActions) {
+    private fun dispatch(action: VSActions) {
         viewModelScope.launch {
             stateMachine.dispatch(action)
         }
     }
 }
-
-
-
-
